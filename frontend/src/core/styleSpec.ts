@@ -1,1 +1,1 @@
-# авто-растяжка, палитры, nodata, scale/offset, сборка стиля
+// [1.-4] Авто-растяжка по min/max/статам, шкала высот, hillshade, nodata, scale/offset.
