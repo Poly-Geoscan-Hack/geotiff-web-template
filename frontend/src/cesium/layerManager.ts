@@ -1,39 +1,30 @@
 // [2.-4] Добавление и обновление слоя высот/hillshade по bbox в CesiumJS.
 import * as Cesium from 'cesium';
-import { ElevationGrid, StyleSpec } from '../core/styleSpec';
-import { renderElevationToCanvas } from '../render/canvasRender';
+import { renderElevationDataUrl } from './canvasRender';
 import { DemTerrainProvider } from './demTerrainProvider';
+import { ElevationGrid, StyleSpec } from '../core/styleSpec';
 
 export class CesiumLayerManager {
-  public readonly viewer: Cesium.Viewer;
-
-  private _imageryLayer: Cesium.ImageryLayer | null = null;
-  private _terrainProvider: DemTerrainProvider | null = null;
-  private _lastGrid: ElevationGrid | null = null;
-  private _lastStyle: StyleSpec | null = null;
-  private readonly _renderCanvas: HTMLCanvasElement;
+  private viewer: Cesium.Viewer;
+  private imageryLayer: Cesium.ImageryLayer | null = null;
+  private currentGrid: ElevationGrid | null = null;
+  private currentStyle: StyleSpec | null = null;
 
   constructor(container: HTMLElement) {
-    this._renderCanvas = document.createElement('canvas');
-
     this.viewer = new Cesium.Viewer(container, {
       animation: false,
+      timeline: false,
       baseLayerPicker: false,
-      fullscreenButton: false,
       geocoder: false,
       homeButton: false,
-      infoBox: false,
       sceneModePicker: false,
       selectionIndicator: false,
-      timeline: false,
+      infoBox: false,
       navigationHelpButton: false,
-      baseLayer: Cesium.ImageryLayer.fromWorldImagery({}),
+      fullscreenButton: false,
       terrainProvider: new Cesium.EllipsoidTerrainProvider(),
     });
-
-    // Включаем корректную глубину и освещение сцены для 3D-рельефа
-    this.viewer.scene.globe.depthTestAgainstTerrain = true;
-    this.viewer.scene.globe.enableLighting = true;
+    this.viewer.scene.screenSpaceCameraController.enableTilt = true;
   }
 
   public applyElevation(
@@ -41,35 +32,11 @@ export class CesiumLayerManager {
     style: StyleSpec,
     options: { flyTo?: boolean } = {}
   ): void {
-    this._lastGrid = grid;
-    this._lastStyle = style;
+    this.currentGrid = grid;
+    this.currentStyle = style;
 
-    // 1. Обновляем 3D-рельеф через DemTerrainProvider
-    this._terrainProvider = new DemTerrainProvider(grid, {
-      verticalScale: style.verticalScale,
-      fallbackHeight: 0,
-    });
-    this.viewer.terrainProvider = this._terrainProvider;
-
-    // 2. Рисуем текстуру (высоты + hillshade + прозрачный nodata) на canvas
-    renderElevationToCanvas(grid, style, this._renderCanvas);
-
-    const [west, south, east, north] = grid.bbox;
-    const rectangle = Cesium.Rectangle.fromDegrees(west, south, east, north);
-
-    if (this._imageryLayer) {
-      this.viewer.imageryLayers.remove(this._imageryLayer, true);
-      this._imageryLayer = null;
-    }
-
-    const provider = new Cesium.SingleTileImageryProvider({
-      url: this._renderCanvas.toDataURL('image/png'),
-      rectangle,
-      tileWidth: this._renderCanvas.width,
-      tileHeight: this._renderCanvas.height,
-    });
-
-    this._imageryLayer = this.viewer.imageryLayers.addImageryProvider(provider);
+    this.syncTerrain(grid, style);
+    this.syncImagery(grid, style);
 
     if (options.flyTo) {
       this.flyToGrid(grid);
@@ -77,50 +44,77 @@ export class CesiumLayerManager {
   }
 
   public updateStyle(style: StyleSpec): void {
-    if (!this._lastGrid) return;
-    const scaleChanged =
-      !this._lastStyle || this._lastStyle.verticalScale !== style.verticalScale;
+    if (!this.currentGrid) return;
+    const prevStyle = this.currentStyle;
+    this.currentStyle = style;
 
-    this._lastStyle = style;
+    const terrainChanged =
+      !prevStyle ||
+      prevStyle.enable3D !== style.enable3D ||
+      prevStyle.verticalScale !== style.verticalScale;
 
-    if (scaleChanged && this._terrainProvider) {
-      this._terrainProvider = new DemTerrainProvider(this._lastGrid, {
-        verticalScale: style.verticalScale,
-        fallbackHeight: 0,
-      });
-      this.viewer.terrainProvider = this._terrainProvider;
+    if (terrainChanged) {
+      this.syncTerrain(this.currentGrid, style);
     }
 
-    renderElevationToCanvas(this._lastGrid, style, this._renderCanvas);
+    this.syncImagery(this.currentGrid, style);
+  }
 
-    if (this._imageryLayer) {
-      this.viewer.imageryLayers.remove(this._imageryLayer, true);
-      this._imageryLayer = null;
+  private syncTerrain(grid: ElevationGrid, style: StyleSpec): void {
+    if (!style.enable3D) {
+      this.viewer.terrainProvider = new Cesium.EllipsoidTerrainProvider();
+      return;
     }
 
-    const [west, south, east, north] = this._lastGrid.bbox;
+    this.viewer.terrainProvider = new DemTerrainProvider(grid, {
+      verticalScale: style.verticalScale,
+    });
+  }
+
+  private syncImagery(grid: ElevationGrid, style: StyleSpec): void {
+    const dataUrl = renderElevationDataUrl(grid, style);
+    if (!dataUrl) return;
+
+    const [west, south, east, north] = grid.bbox;
     const rectangle = Cesium.Rectangle.fromDegrees(west, south, east, north);
+
     const provider = new Cesium.SingleTileImageryProvider({
-      url: this._renderCanvas.toDataURL('image/png'),
+      url: dataUrl,
       rectangle,
-      tileWidth: this._renderCanvas.width,
-      tileHeight: this._renderCanvas.height,
+      tileWidth: grid.width,
+      tileHeight: grid.height,
     });
 
-    this._imageryLayer = this.viewer.imageryLayers.addImageryProvider(provider);
+    if (this.imageryLayer) {
+      this.viewer.imageryLayers.remove(this.imageryLayer, true);
+      this.imageryLayer = null;
+    }
+
+    this.imageryLayer = this.viewer.imageryLayers.addImageryProvider(provider);
   }
 
   public flyToGrid(grid: ElevationGrid): void {
     const [west, south, east, north] = grid.bbox;
     const rectangle = Cesium.Rectangle.fromDegrees(west, south, east, north);
+    const bounds = Cesium.BoundingSphere.fromRectangle3D(rectangle);
+    const camera = this.viewer.camera;
+    const frustum = camera.frustum;
+    const fovy =
+      'fovy' in frustum && typeof frustum.fovy === 'number'
+        ? frustum.fovy
+        : Cesium.Math.toRadians(60);
+    const aspectRatio =
+      this.viewer.canvas.clientWidth / Math.max(1, this.viewer.canvas.clientHeight);
+    const horizontalFov = 2 * Math.atan(Math.tan(fovy / 2) * aspectRatio);
+    const limitingFov = Math.min(fovy, horizontalFov);
+    const range = (bounds.radius / Math.sin(limitingFov / 2)) * 1.1;
 
-    this.viewer.camera.flyTo({
-      destination: rectangle,
-      orientation: {
-        heading: 0,
-        pitch: Cesium.Math.toRadians(-35),
-        roll: 0,
-      },
+    camera.flyToBoundingSphere(bounds, {
+      offset: new Cesium.HeadingPitchRange(
+        camera.heading,
+        Cesium.Math.toRadians(-45),
+        range
+      ),
       duration: 1.0,
     });
   }

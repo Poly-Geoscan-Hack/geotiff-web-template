@@ -43,7 +43,10 @@ export class DemTerrainProvider implements Cesium.TerrainProvider {
     this.credit = new Cesium.Credit(grid.layerLabel || 'GeoTIFF DEM');
     this._cleanHeights = this._sanitizeHeights(
       grid.heights,
-      grid.noDataValue,
+
+      grid.noDataValue ?? null, // ТУТ!!
+
+      
       this._fallbackHeight
     );
   }

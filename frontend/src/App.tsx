@@ -1,22 +1,23 @@
 // [2.-7] Сборка интерфейса и связка с CesiumJS.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CesiumLayerManager } from './cesium/layerManager';
-import { InspectedGeoTiff, inspectGeoTiff } from './core/inspect';
+import { LayerControls } from './ui/LayerControls';
+import { inspectGeoTiff, InspectedGeoTiff } from './core/inspect';
 import { loadElevationGridFromInspected } from './core/router';
 import {
   createDefaultStyleSpec,
   ElevationGrid,
-  ElevationLayerInfo,
   StyleSpec,
 } from './core/styleSpec';
-import { ElevationSourceSelect } from './ui/ElevationSourceSelect';
-import { LayerControls } from './ui/LayerControls';
 
 const INITIAL_STYLE: StyleSpec = {
+  kind: 'elevation',
+  enable3D: false,
+  useColorScale: false,
   min: 0,
   max: 100,
   useHillshade: true,
-  hillshadeStrength: 0.75,
+  hillshadeStrength: 0.8,
   azimuthDeg: 315,
   altitudeDeg: 40,
   verticalScale: 1.5,
@@ -25,160 +26,153 @@ const INITIAL_STYLE: StyleSpec = {
 
 export const App: React.FC = () => {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
-  const layerManagerRef = useRef<CesiumLayerManager | null>(null);
+  const managerRef = useRef<CesiumLayerManager | null>(null);
 
   const [inspected, setInspected] = useState<InspectedGeoTiff | null>(null);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [layers, setLayers] = useState<ElevationLayerInfo[]>([]);
-  const [selectedDirIndex, setSelectedDirIndex] = useState<number>(1);
+  const [selectedDirIndex, setSelectedDirIndex] = useState<number | undefined>(
+    undefined
+  );
   const [grid, setGrid] = useState<ElevationGrid | null>(null);
   const [styleSpec, setStyleSpec] = useState<StyleSpec>(INITIAL_STYLE);
-  const [statusText, setStatusText] = useState<string>(
-    'Загрузите GeoTIFF с высотами (.tif / .tiff) и при необходимости приложите .aux.xml'
-  );
-  const [loading, setLoading] = useState<boolean>(false);
+  const [routeUsed, setRouteUsed] = useState<string | undefined>(undefined);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // 1. Поднимаем CesiumJS один раз при монтировании
   useEffect(() => {
     if (!mapContainerRef.current) return;
     const manager = new CesiumLayerManager(mapContainerRef.current);
-    layerManagerRef.current = manager;
+    managerRef.current = manager;
 
     return () => {
       manager.destroy();
-      layerManagerRef.current = null;
+      managerRef.current = null;
     };
   }, []);
 
-  // 2. Обновляем сцену при изменении стиля
-  useEffect(() => {
-    if (!grid || !layerManagerRef.current) return;
-    layerManagerRef.current.updateStyle(styleSpec);
-  }, [grid, styleSpec]);
+  const loadLayer = useCallback(
+    async (
+      targetInspected: InspectedGeoTiff,
+      dirIndex?: number,
+      flyTo = true
+    ) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await loadElevationGridFromInspected(targetInspected, {
+          dirIndex,
+        });
+        const defaultStyle = createDefaultStyleSpec(result.grid, result.layerInfo);
+        const nextStyle = {
+          ...defaultStyle,
+          enable3D: defaultStyle.kind === 'elevation' && styleSpec.enable3D,
+          verticalScale: styleSpec.verticalScale,
+        };
+        setSelectedDirIndex(result.layerInfo?.dirIndex ?? dirIndex);
+        setGrid(result.grid);
+        setStyleSpec(nextStyle);
+        setRouteUsed(result.routeUsed);
 
-  const applyLayerFromInspected = async (
-    targetInspected: InspectedGeoTiff,
-    dirIndex: number,
-    flyTo: boolean
-  ) => {
+        managerRef.current?.applyElevation(result.grid, nextStyle, { flyTo });
+      } catch (err) {
+        console.error('FULL ERROR:', err);
+        console.error((err as Error).stack);
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [styleSpec.enable3D, styleSpec.verticalScale]
+  );
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    const tifFile = files.find((f) => /\.tif(f)?$/i.test(f.name)) ?? files[0];
+    const auxFile = files.find((f) => /\.aux\.xml$/i.test(f.name));
+
     setLoading(true);
+    setError(null);
+	
     try {
-      const result = await loadElevationGridFromInspected(targetInspected, {
-        dirIndex,
-        maxDimension: 512,
-      });
+      const auxXmlText = auxFile ? await auxFile.text() : undefined;
+      const info = await inspectGeoTiff(tifFile, auxXmlText);
 
-      const nextStyle = createDefaultStyleSpec(result.grid, result.layerInfo);
-      setGrid(result.grid);
-      setStyleSpec(nextStyle);
-
-      layerManagerRef.current?.applyElevation(result.grid, nextStyle, { flyTo });
-
-      setStatusText(
-        `Готово [${result.routeUsed}] · ${result.grid.layerLabel} · сетка ${result.grid.width}×${result.grid.height}`
-      );
+      setInspected(info);
+      const firstDir = info.layers[0]?.dirIndex;
+      await loadLayer(info, firstDir, true);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusText(`Ошибка загрузки слоя: ${msg}`);
-    } finally {
+      console.error('FULL ERROR:', err);
+      console.error((err as Error).stack);
+      setError(err instanceof Error ? err.message : String(err));
       setLoading(false);
     }
   };
 
-  const handleFilesSelected = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleChangeStyle = useCallback((patch: Partial<StyleSpec>) => {
+    setStyleSpec((prev) => {
+      const next = { ...prev, ...patch };
+      managerRef.current?.updateStyle(next);
+      return next;
+    });
+  }, []);
 
-    const fileList = Array.from(files);
-    const tiffFile = fileList.find((f) => /\.(tif|tiff)$/i.test(f.name));
-    const xmlFile = fileList.find((f) => /\.xml$/i.test(f.name));
-
-    if (!tiffFile) {
-      setStatusText('Выберите файл формата .tif или .tiff');
-      return;
+  const handleFlyTo = useCallback(() => {
+    if (grid) {
+      managerRef.current?.flyToGrid(grid);
     }
-
-    setLoading(true);
-    setStatusText(`Читаю метаданные ${tiffFile.name}...`);
-
-    try {
-      const auxXmlText = xmlFile ? await xmlFile.text() : undefined;
-      const nextInspected = await inspectGeoTiff(tiffFile, auxXmlText);
-
-      const firstDir = nextInspected.layers[0]?.dirIndex ?? 1;
-      setInspected(nextInspected);
-      setFileName(tiffFile.name);
-      setLayers(nextInspected.layers);
-      setSelectedDirIndex(firstDir);
-
-      await applyLayerFromInspected(nextInspected, firstDir, true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusText(`Ошибка разбора GeoTIFF: ${msg}`);
-      setLoading(false);
-    }
-  };
-
-  const handleSelectDirIndex = async (dirIndex: number) => {
-    setSelectedDirIndex(dirIndex);
-    if (!inspected) return;
-    await applyLayerFromInspected(inspected, dirIndex, false);
-  };
-
-  const handleFlyTo = () => {
-    if (grid && layerManagerRef.current) {
-      layerManagerRef.current.flyToGrid(grid);
-    }
-  };
+  }, [grid]);
 
   return (
-    <div style={{ display: 'flex', width: '100vw', height: '100vh', overflow: 'hidden' }}>
-      <aside
+    <div style={{ position: 'relative', width: '100vw', height: '100vh', overflow: 'hidden' }}>
+      <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
+
+      {/* Выбор TIFF + опционального .aux.xml */}
+      <div
         style={{
-          width: 310,
-          minWidth: 310,
-          background: '#0f172a',
-          color: '#f8fafc',
-          padding: 16,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 16,
-          borderRight: '1px solid #1e293b',
-          overflowY: 'auto',
+          position: 'absolute',
+          top: 16,
+          right: 16,
           zIndex: 10,
+          background: 'rgba(17, 24, 39, 0.9)',
+          color: '#f9fafb',
+          border: '1px solid rgba(255,255,255,0.14)',
+          borderRadius: 12,
+          padding: '10px 12px',
+          fontSize: 12,
         }}
       >
-        <div>
-          <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-            Cesium 3D Elevation & Hillshade
-          </h1>
-          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
-            GeoTIFF · nodata-safe · 3D relief
+        <label style={{ cursor: 'pointer', display: 'block' }}>
+          <div style={{ marginBottom: 4, fontWeight: 600 }}>
+            Загрузить GeoTIFF (+ .aux.xml)
           </div>
-        </div>
+          <input
+            type="file"
+            multiple
+            accept=".tif,.tiff,.xml"
+            onChange={handleFileChange}
+          />
+        </label>
+        {loading && <div style={{ marginTop: 6, color: '#93c5fd' }}>Загрузка...</div>}
+        {error && <div style={{ marginTop: 6, color: '#fca5a5' }}>{error}</div>}
+      </div>
 
-        <ElevationSourceSelect
-          fileName={fileName}
-          layers={layers}
-          selectedDirIndex={selectedDirIndex}
-          disabled={loading}
-          onFilesSelected={handleFilesSelected}
-          onSelectDirIndex={handleSelectDirIndex}
-        />
-
-        <hr style={{ width: '100%', border: 0, borderTop: '1px solid #1e293b', margin: 0 }} />
-
+      {inspected && (
         <LayerControls
+          layers={inspected.layers}
+          selectedDirIndex={selectedDirIndex}
           styleSpec={styleSpec}
-          statusText={statusText}
-          hasGrid={Boolean(grid)}
-          onChangeStyle={setStyleSpec}
+          routeUsed={routeUsed}
+          loading={loading}
+
+          onSelectLayer={(dirIndex: number | undefined) => // тут
+            loadLayer(inspected, dirIndex, true)
+          }
+          
+		  onChangeStyle={handleChangeStyle}
           onFlyTo={handleFlyTo}
         />
-      </aside>
-
-      <main style={{ flex: 1, position: 'relative', height: '100%' }}>
-        <div ref={mapContainerRef} style={{ width: '100%', height: '100%' }} />
-      </main>
+      )}
     </div>
   );
 };

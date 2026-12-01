@@ -66,7 +66,8 @@ export function renderElevationToCanvas(
 
   const range = Math.max(1e-6, style.max - style.min);
   const shades = style.useHillshade
-    ? computeHillshade(heights, width, height, noDataValue, {
+    ? computeHillshade(heights, width, height, noDataValue ?? null, // ТУТ !!
+         {
         azimuthDeg: style.azimuthDeg,
         altitudeDeg: style.altitudeDeg,
         zFactor: style.verticalScale,

@@ -3,6 +3,7 @@ import { fromArrayBuffer, GeoTIFF, GeoTIFFImage } from 'geotiff';
 import { computeMinMax, ElevationLayerInfo } from './styleSpec';
 
 export interface InspectedGeoTiff {
+  file: File;
   fileName: string;
   fileSizeBytes: number;
   isLikelyCog: boolean;
@@ -164,6 +165,7 @@ export async function inspectGeoTiff(
   const isLargeFile = fileSizeBytes > 80 * 1024 * 1024; // > 80 МБ
   const isLikelyCog = firstImage?.isTiled ?? false;
   return {
+    file: tiffFile,
     fileName: tiffFile.name,
     fileSizeBytes,
     isLikelyCog,
