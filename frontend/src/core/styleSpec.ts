@@ -1,0 +1,1 @@
+// [1.-4] Авто-растяжка по min/max/статам, шкала высот, hillshade, nodata, scale/offset.
