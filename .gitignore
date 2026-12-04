@@ -1,0 +1,12 @@
+# [1/2] Тестовые GeoTIFF с высотами в samples/ не добавляются в Git.
+samples/*
+!samples/.gitkeep
+
+# Артефакты Python и локальные окружения.
+__pycache__/
+*.py[cod]
+.venv/
+
+# Зависимости фронтенда и результаты сборки.
+node_modules/
+dist/
